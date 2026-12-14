@@ -39,5 +39,5 @@
 
 ## 待补
 
-- [ ] 数据手册放进 `01-datasheets/`（不入库）
+- [x] 数据手册放进 `01-datasheets/W25Q64JVTCIQ.pdf`（入库）
 - [ ] 有硬件后再补：`flash_erase` / `nandwrite` / `nanddump` 实测记录

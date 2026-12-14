@@ -25,7 +25,7 @@ cd /mnt/d/project/storage
 | 目录 | 放什么 | 对应周次 |
 |---|---|---|
 | `00-notes/` | 每周笔记、面试问答整理 | 全程 |
-| `01-datasheets/` | W25Q64 / MT29F / ONFI / JESD84 等（不入库） | 1、5、9 |
+| `01-datasheets/` | W25Q64 / MT29F / ONFI / JESD84 等数据手册（入库） | 1、5、9 |
 | `02-code/kv-store/` | 双槽 + CRC 参数存储 | 3 |
 | `02-code/ota/` | A/B 分区与回滚 | 4 |
 | `02-code/littlefs-demo/` | littlefs 掉电测试脚本与镜像 | 2 |
