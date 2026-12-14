@@ -11,6 +11,7 @@
 
 # 日志与临时数据
 *.log
+00-notes/env-check.txt
 *.tmp
 core
 
