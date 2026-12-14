@@ -1,0 +1,22 @@
+# 数据手册（版权资料，不进仓库）
+01-datasheets/
+
+# 镜像、二进制、编译与测试产物
+*.img
+*.o
+*.d
+*.elf
+02-code/**/build/
+02-code/**/lfs
+
+# 日志与临时数据
+*.log
+*.tmp
+core
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

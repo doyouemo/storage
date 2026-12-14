@@ -1,0 +1,6 @@
+# 统一用 LF：代码要在 WSL 里编译、脚本在 bash 里跑，CRLF 会带进 shebang 和 Makefile
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
