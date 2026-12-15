@@ -10,7 +10,8 @@
 |---|---|
 | 主机 | Windows 11 + WSL2 `Ubuntu-22.04`（V2，`D:\ubuntu`） |
 | 代码位置 | 本仓库 `02-code/`，WSL 里走 `/mnt/d/project/storage/02-code/` |
-| 重 IO 测试 | 先 `cp -r` 到 `~/flash-lab/` 再跑，别在 `/mnt/d` 上测性能（9p 挂载会把数据搞花） |
+| 实验位置 | 全部在本仓库里做，不另建 `~/flash-lab`；第 2 周用 `02-code/littlefs-demo/` |
+| 性能测量 | 只有 fio 这类测吞吐/IOPS 的才需要换到 Linux 原生盘，`/mnt/d` 只跑功能测试 |
 | 已知限制 | WSL2 内核没有 `nandsim` / `ubifs`，第 1、5 周按清单里的用户态替代方案走 |
 
 进环境：
@@ -28,7 +29,7 @@ cd /mnt/d/project/storage
 | `01-datasheets/` | W25Q64 / MT29F / ONFI / JESD84 等数据手册（入库） | 1、5、9 |
 | `02-code/kv-store/` | 双槽 + CRC 参数存储 | 3 |
 | `02-code/ota/` | A/B 分区与回滚 | 4 |
-| `02-code/littlefs-demo/` | 我们自己的 littlefs 掉电测试脚本（镜像和第三方源码放 `~/flash-lab`） | 2 |
+| `02-code/littlefs-demo/` | littlefs 掉电测试脚本；镜像与挂载点也放这里（不入库） | 2 |
 | `02-code/ftl/` | 用户态 NAND 模拟器 + 页映射 + GC + `ubi_lite` | 5、7、8 |
 | `03-tests/` | 断电脚本、fio 配置、原始日志 | 2、3、6 |
 | `04-reports/` | 测试报告、WA 曲线、图表 | 6、8、10 |
