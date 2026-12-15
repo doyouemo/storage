@@ -15,10 +15,10 @@
 
 | 参数 | 含义 | 典型值 | 最大值 | 手册位置 |
 |---|---|---|---|---|
-| tR / tCLQV | 读 | | | |
-| tPP | 页写 | | | |
-| tSE | 4KB 扇区擦 | | | |
-| tBE | 64KB 块擦 | | | |
+| tR / tCLQV | 读：NOR 无 tR，取时钟到输出有效延迟 tCLQV | — | 6 ns | 9.6 AC Electrical Characteristics，PDF 第64页 / 印刷页 63 |
+| tPP | 页写 | 0.4 ms | 3 ms | 9.6，PDF 第65页 / 印刷页 64 |
+| tSE | 4KB 扇区擦 | 45 ms | 400 ms | 同上，PDF 第65页 / 印刷页 64 |
+| tBE | 64KB 块擦（手册符号 tBE2） | 150 ms | 2,000 ms | 同上，PDF 第65页 / 印刷页 64 |
 
 > 抄的时候留意：NOR 的"读"往往没有 tR 这个概念，只有时钟到输出的延迟（tCLQV），别和 NAND 的 tR 混为一谈——这正是第 2 题的考点。
 
