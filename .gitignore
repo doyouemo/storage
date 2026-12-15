@@ -6,6 +6,10 @@
 02-code/**/build/
 02-code/**/lfs
 
+# 第三方源码（本地克隆，不入库）
+02-code/littlefs-fuse/
+02-code/littlefs/
+
 # 日志与临时数据
 *.log
 00-notes/env-check.txt

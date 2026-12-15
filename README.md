@@ -28,7 +28,7 @@ cd /mnt/d/project/storage
 | `01-datasheets/` | W25Q64 / MT29F / ONFI / JESD84 等数据手册（入库） | 1、5、9 |
 | `02-code/kv-store/` | 双槽 + CRC 参数存储 | 3 |
 | `02-code/ota/` | A/B 分区与回滚 | 4 |
-| `02-code/littlefs-demo/` | littlefs 掉电测试脚本与镜像 | 2 |
+| `02-code/littlefs-demo/` | 我们自己的 littlefs 掉电测试脚本（镜像和第三方源码放 `~/flash-lab`） | 2 |
 | `02-code/ftl/` | 用户态 NAND 模拟器 + 页映射 + GC + `ubi_lite` | 5、7、8 |
 | `03-tests/` | 断电脚本、fio 配置、原始日志 | 2、3、6 |
 | `04-reports/` | 测试报告、WA 曲线、图表 | 6、8、10 |
