@@ -5,13 +5,13 @@
 set -u
 cd "$(dirname "$0")"
 
-LFS=../littlefs-fuse/lfs
-IMG=flash.img
-MNT=lfs-mnt
+LFS="$(cd ../littlefs-fuse && pwd)/lfs"
+IMG="$PWD/flash.img"
+MNT="$PWD/lfs-mnt"
 BS=512
 BC=4096
 N=${1:-100}
-CSV=../../03-tests/week2-powerloss.csv
+CSV="$PWD/../../03-tests/week2-powerloss.csv"
 
 LFS_PID=""
 
