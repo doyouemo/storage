@@ -87,6 +87,7 @@ static int slot_read_records(uint32_t addr)
 }
 
 /* TODO 4: 把当前 g_table 写成一份新快照到 addr，最后写 commit。
+ * 步骤：先 flash_erase_sector(addr) → 写 header+记录区 → 写 crc32 → 最后写 commit。
  * 成功返回 KV_OK；任何一步失败返回 KV_ERR_IO（此时旧槽仍未动）。 */
 static int slot_commit(uint32_t addr, uint32_t seq)
 {
