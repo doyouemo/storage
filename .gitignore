@@ -6,6 +6,7 @@
 02-code/**/build/
 02-code/**/lfs
 02-code/**/lfs-mnt/
+02-code/kv-store/test_kv
 
 
 # 第三方源码（本地克隆，不入库）
