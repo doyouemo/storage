@@ -36,8 +36,12 @@
 
 - 脚本：`02-code/littlefs-demo/powerloss_test.sh`
 - 方法：每次从干净镜像开始 → 后台连续写 4 KB 文件 → 随机时刻 `kill -9` FUSE 进程 → 重新挂载 → 校验已关闭文件的 md5
-- 100 次结果：丢失 __ 次 / 损坏 __ 次 / 需要 fsck __ 次
+- 100 次结果：**丢失 0 次 / 损坏 0 次 / 挂载失败 0 次**
+  - 每次 kill 前已写完并关闭的文件合计 1437 个，全部可读且 md5 一致
+  - 4 轮在写完第一个文件前就被 kill，`committed=0`，无数据可校验，属正常
+  - 单轮最多写完 57 个文件
 - 原始数据：`03-tests/week2-powerloss.csv`（不入库）
+- 备注：kill 后写入方会出现 `Transport endpoint is not connected` / `Software caused connection abort`，这是连接被掐断的正常现象，不是失败
 
 ## 为什么掉电后不用 fsck
 

@@ -67,7 +67,7 @@ for it in $(seq 1 "$N"); do
                 break
             fi
         done
-    ) &
+    ) 2>/dev/null &
     WPID=$!
 
     sleep 0.$((RANDOM % 30))
