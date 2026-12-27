@@ -164,57 +164,66 @@ static int slot_verify(uint32_t addr, uint32_t *slot_seq)
  * 调用前提：slot_verify(addr, ...) 已经返回 1。
  * "覆盖式重填" = 先把 g_count 清 0，再按槽里的记录一条条填进去。
  *
- * 建议步骤：
- *   1. 读头，取出 rec_len 和 slot_seq（后面每条记录的 seq 应等于它）。
- *   2. 把记录区读进缓冲：flash_read(addr + SLOT_HDR_SIZE, recbuf, rec_len)。
- *   3. g_count = 0; 用游标 off = 0 在 recbuf 里往前走，直到 off == rec_len。
- *   4. 每条记录至少要有 REC_OVERHEAD 字节才能读出 key_len/val_len。
- *      若剩下的字节不够，说明记录区损坏，返回 -1。
- *   5. key_len = recbuf[off];  val_len = rd_u16(recbuf + off + 1);
- *      检查：key_len 在 1..KV_KEY_MAX，val_len 在 0..KV_VAL_MAX。
- *      本条总长 need = REC_OVERHEAD + key_len + val_len，
- *      若 off + need > rec_len，损坏，返回 -1。
- *   6. 字段位置（相对本条起点 off）：
- *        key   在 off + 3
- *        value 在 off + 3 + key_len
- *        seq   在 off + 3 + key_len + val_len          （4 字节）
- *        crc   在 off + 3 + key_len + val_len + 4      （4 字节）
- *      对 [off, off + need - 4) 算 crc32_calc，必须等于 rd_u32(crc 位置)。
- *      seq 建议也核对一下是否等于槽的 slot_seq。
- *   7. 若 g_count 已经 == KV_MAX_ENTRIES，表装不下，返回 -1。
- *   8. 把 key/val 拷进 g_table[g_count]：
- *        memcpy(g_table[g_count].key, key指针, key_len);
- *        g_table[g_count].key_len = key_len;
- *        memcpy(g_table[g_count].val, value指针, val_len);
- *        g_table[g_count].val_len = val_len;
- *        g_table[g_count].seq = seq;
- *        g_count++;
- *      key 在表里按长度存，不必强行补 '\0'；比较时用 key_len + memcmp。
- *   9. off += need; 继续下一条。
- *  10. 全部解析完且 off 正好等于 rec_len，返回 0；否则返回 -1。
- *
  * 返回值约定：0 成功，负数失败。kv_init 里失败可以当成"这个槽读不出来"。
  */
 static int slot_read_records(uint32_t addr)
 {
     uint8_t buf[SLOT_SIZE];
     uint8_t recbuf[SLOT_REC_MAX];
-    uint8_t tail[8];
+
+    //1. 读头，取出 rec_len 和 slot_seq
     if(flash_read(addr, buf, SLOT_HDR_SIZE) != 0) return -1;
-    if(memcmp(buf, SLOT_MAGIC, 4) != 0) return -1;
+    
     uint32_t seq = rd_u32(buf + 4);         
     uint32_t rec_len = rd_u32(buf + 8);     
+    if(rec_len > SLOT_REC_MAX) return -1;
 
+    //2. 把记录区读进recbuf, rec_len == 0 是合法空快照， flash_read 允许读 0 字节
+
+    if(flash_read(addr + SLOT_HDR_SIZE, recbuf, rec_len) != 0) return -1;
+    
+    //3. 覆盖式重填： 先清空内存表， 再用游标off扫记录区
     g_count = 0;
-    size_t off = 0;
+    uint32_t off = 0;
     while(off < rec_len){
-        
+        //4. 剩下的字节不够一条最短记录，记录区损坏
+        if(rec_len - off < REC_OVERHEAD) return -1;
 
+        //5. 读长度字段， 检查范围， 再确认本条完整落在 rec_len 内
+        uint32_t key_len = recbuf[off];
+        uint32_t val_len = rd_u16(recbuf + off + 1);
+        if(key_len < 1 || key_len > KV_KEY_MAX) return -1;
+        if(val_len > KV_VAL_MAX) return -1;
+
+        uint32_t need = REC_OVERHEAD + key_len + val_len;
+        if(off + need > rec_len) return -1;
+
+        //6.按偏移取出各字段， 核对本条CRC 和 seq
+        const uint8_t *key = recbuf + off + 3;
+        const uint8_t *val = recbuf + off + 3 + key_len;
+        uint32_t rec_seq = rd_u32(recbuf + off + 3 + key_len + val_len);
+        uint32_t rec_crc = rd_u32(recbuf + off + 3 + key_len + val_len + 4);
+
+        if(crc32_calc(recbuf + off, need - 4) != rec_crc) return -1;
+        if(rec_seq != seq) return -1;
+
+        //7. 表满则装不下
+        if(g_count == KV_MAX_ENTRIES) return -1;
+
+        //8.拷进g_table,key 按长度存， 不必补 '\0'
+        memcpy(g_table[g_count].key, key, key_len);
+        g_table[g_count].key_len = key_len;
+        memcpy(g_table[g_count].val, val, val_len);
+        g_table[g_count].val_len = val_len;
+        g_table[g_count].seq = rec_seq;
+        g_count++;
+
+        //9.下一条
+        off += need;
     }
 
-    if(flash_read(addr + SLOT_HDR_SIZE, recbuf, rec_len) != 0) return 0;
-    
-    (void)addr;
+    //10. 必须刚好走完整个记录区
+    if(off != rec_len) return -1;
     return 0;
 }
 
@@ -224,48 +233,65 @@ static int slot_read_records(uint32_t addr)
  *
  * 参数 seq 就是这次快照的 slot_seq，也是每条记录里要写入的 seq，
  * 也是最后 commit 要写入的值。调用方传入的是 g_next_seq。
- *
- * 建议步骤：
- *   1. 先算 rec_len：遍历 g_table[0 .. g_count)，
- *        rec_len += REC_OVERHEAD + key_len + val_len;
- *      若 rec_len > SLOT_REC_MAX，快照装不进一个槽，返回 KV_ERR_FULL
- *      （16 个满长度条目：16 * (11+64+1024) = 17584，远大于 4076，
- *       所以"表没满但槽装不下"是真实会发生的）。
- *   2. 在局部缓冲 buf[SLOT_SIZE] 里拼出整槽前半段（先在内存里拼，再一次写入）：
- *        memcpy(buf + 0, SLOT_MAGIC, 4);
- *        wr_u32(buf + 4, seq);
- *        wr_u32(buf + 8, rec_len);
- *        游标 off = SLOT_HDR_SIZE;
- *        对每条记录：
- *          buf[off] = (uint8_t)key_len;
- *          wr_u16(buf + off + 1, (uint16_t)val_len);
- *          memcpy key、value;
- *          wr_u32(seq 位置, seq);
- *          对本条 [起点, crc 之前) 算 crc32，wr_u32 写到 crc 位置;
- *          off += 本条长度;
- *   3. crc = crc32_calc(buf, SLOT_HDR_SIZE + rec_len);
- *      把 crc 用 wr_u32 写到 buf + SLOT_HDR_SIZE + rec_len。
- *      注意：crc 先放进缓冲，但写入 flash 时仍按协议分步：
- *        先写 header+records，再写 crc，最后写 commit。
- *   4. flash_erase_sector(addr);
- *      失败 → 返回 KV_ERR_IO。擦的是目标槽，旧槽没动。
- *   5. flash_program(addr, buf, SLOT_HDR_SIZE + rec_len);
- *      失败 → KV_ERR_IO。此时 commit 还是擦除态 0xFFFFFFFF，槽会被判无效。
- *   6. flash_program(addr + SLOT_HDR_SIZE + rec_len, crc 的 4 字节, 4);
- *      失败 → KV_ERR_IO。
- *   7. 最后才写 commit：把 seq 按小端写成 4 字节，
- *      flash_program(addr + SLOT_HDR_SIZE + rec_len + SLOT_CRC_SIZE, commit字节, 4);
- *      失败 → KV_ERR_IO。
- *      这一步成功，新槽才算提交完成。
- *   8. 全部成功返回 KV_OK。
- *
- * 掉电安全靠的就是第 7 步：commit 没写完，slot_verify 会因 commit != seq 丢掉这个槽。
  */
 static int slot_commit(uint32_t addr, uint32_t seq)
 {
-    (void)addr;
-    (void)seq;
-    return KV_ERR_IO;
+    uint8_t buf[SLOT_SIZE];
+    uint32_t rec_len = 0;
+    uint32_t i;
+
+    //1. 先算记录区总长， 表没满， 槽也可能装不下
+    for(i = 0; i < g_count; i++){
+        rec_len += REC_OVERHEAD + g_table[i].key_len + g_table[i].val_len;
+    }
+    if(rec_len > SLOT_REC_MAX) return KV_ERR_FULL;
+
+    //2.在内存里拼槽头和记录区
+    memcpy(buf + 0, SLOT_MAGIC, 4);
+    wr_u32(buf + 4, seq);
+    wr_u32(buf + 8, rec_len);
+
+    uint32_t off = SLOT_HDR_SIZE;
+    for(i = 0; i < g_count; i++){
+        uint32_t key_len = g_table[i].key_len;
+        uint32_t val_len = g_table[i].val_len;
+        uint32_t need = REC_OVERHEAD + key_len + val_len;
+
+        buf[off] = (uint8_t)key_len;
+        wr_u16(buf + off + 1, (uint16_t)val_len);
+        memcpy(buf + off + 3, g_table[i].key, key_len);
+        memcpy(buf + off + 3 + key_len, g_table[i].val, val_len);
+        wr_u32(buf + off + 3 + key_len + val_len, seq);
+
+        //本条CRC覆盖crc自己之前的全部字段
+        uint32_t rec_crc = crc32_calc(buf + off, need - 4);
+        wr_u32(buf + off + need - 4, rec_crc);
+
+        off += need;
+    }
+
+    //3.槽CRC 覆盖头+ 记录区，先放进缓冲，写 flash 时仍分步
+    uint32_t crc = crc32_calc(buf, SLOT_HDR_SIZE + rec_len);
+    wr_u32(buf + SLOT_HDR_SIZE + rec_len, crc);
+
+    //4.擦目标槽， 旧槽不动
+    if(flash_erase_sector(addr) != 0) return KV_ERR_IO;
+
+    //5.先写头 + 记录， 此时 commit
+    if(flash_program(addr, buf, SLOT_HDR_SIZE + rec_len) != 0) return KV_ERR_IO;
+
+    //6.再写槽CRC
+    if(flash_program(addr + SLOT_HDR_SIZE + rec_len, 
+                    buf + SLOT_HDR_SIZE + rec_len, 4) != 0) return KV_ERR_IO;
+
+    //7.最后写commit = seq, 这一步成功， 新槽才算完
+    uint8_t commit[4];
+    wr_u32(commit, seq);
+    if(flash_program(addr + SLOT_HDR_SIZE + rec_len + SLOT_CRC_SIZE,
+                    commit, 4) != 0) return KV_ERR_IO;
+
+    //8. 成功
+    return KV_OK;
 }
 
 /* ===== 对外 API ===== */
@@ -275,101 +301,139 @@ int kv_init(const char *image_path)
     if (image_path == NULL) return KV_ERR_INVAL;
     g_count = 0;
     g_next_seq = 1;
+    g_have_live = 0;
+    g_live_addr = SLOT_A_ADDR;
 
     if (flash_init(image_path) != 0) return KV_ERR_IO;
 
     /* TODO 5: 扫 A、B 两槽，选有效且 slot_seq 最大的，读进 g_table，
      * 并令 g_next_seq = max_seq + 1（都没有效槽时保持 1）。
-     *
-     * 建议步骤：
-     *   1. uint32_t seq_a = 0, seq_b = 0;
-     *      int ok_a = slot_verify(SLOT_A_ADDR, &seq_a);
-     *      int ok_b = slot_verify(SLOT_B_ADDR, &seq_b);
-     *   2. 选出 winner：
-     *        仅 A 有效 → A
-     *        仅 B 有效 → B
-     *        两个都有效 → seq 更大的那个（正常运行时两者 seq 应不同）
-     *        两个都无效 → 空表，g_count 保持 0，g_next_seq 保持 1，直接 return KV_OK
-     *   3. 若 slot_read_records(winner) 失败：
-     *        可以改试另一个有效槽；两个都读失败则当空表，仍返回 KV_OK
-     *        （init 的职责是尽量恢复，首次上电本来就是空的）。
-     *   4. g_next_seq = winner 的 slot_seq + 1;
-     *   5. 记下当前最新有效槽地址（TODO 6 要用），例如 g_live_addr / g_have_live。
-     *   6. return KV_OK;
-     *
-     * 上面已经把 g_count=0、g_next_seq=1 设好了，两槽都无效时什么都不用再做。
      */
+
+     //1.扫 A、B 两槽
+     uint32_t seq_a = 0, seq_b = 0;
+     int ok_a = slot_verify(SLOT_A_ADDR, &seq_a);
+     int ok_b = slot_verify(SLOT_B_ADDR, &seq_b);
+
+    //2.选出winner
+    uint32_t winner = 0;
+    if(ok_a && !ok_b)       winner = SLOT_A_ADDR;
+    else if(!ok_a && ok_b)  winner = SLOT_B_ADDR;
+    else if(ok_a && ok_b)   winner = (seq_a > seq_b) ? SLOT_A_ADDR : SLOT_B_ADDR;
+    else                    return KV_OK;       //两槽都无效：空表，g_next_seq 保持 1
+
+    //3. 读记录失败
+    if(slot_read_records(winner) != 0){
+        uint32_t other = (winner == SLOT_A_ADDR) ? SLOT_B_ADDR : SLOT_A_ADDR;
+        int other_ok = (other == SLOT_A_ADDR) ? ok_a : ok_b;
+
+        if(!other_ok || slot_read_records(other) != 0){
+            g_count = 0;
+            g_have_live = 0;
+            g_next_seq = 1;
+            return KV_OK;       //都读失败，当空表
+        }
+        winner = other;
+    }
+
+    //4. 成功
+    uint32_t live_seq = (winner == SLOT_A_ADDR) ? seq_a : seq_b;
+    g_next_seq = live_seq + 1;
+
+    //5.记录有效地址
+    g_live_addr = winner;
+    g_have_live = 1;
+
+    //6. 返回
     return KV_OK;
 }
 
 int kv_write(const char *key, const void *val, size_t len)
 {
-    (void)key;
-    (void)val;
-    (void)len;
     /* TODO 6: 校验参数 → 更新 g_table → slot_commit(目标槽, g_next_seq)。
      * 目标槽 = 当前"不是最新有效槽"的那个（都无效时选 SLOT_A_ADDR）。
      * 你需要自己记住"当前最新有效槽"（加一个 static 变量和一份 seq）。
-     *
-     * 建议步骤：
-     *   1. 参数校验，失败返回 KV_ERR_INVAL：
-     *        key == NULL
-     *        key 是空串（key[0] == '\0'）
-     *        strlen(key) > KV_KEY_MAX          （等于 64 合法）
-     *        len > KV_VAL_MAX                  （等于 1024 合法）
-     *        len > 0 且 val == NULL            （len==0 时 val 允许为 NULL）
-     *   2. 在 g_table 里找同名 key（比较 key_len 和 memcmp，不要只比指针）：
-     *        找到 → 覆盖它的 val / val_len / seq
-     *        没找到 → 若 g_count == KV_MAX_ENTRIES，返回 KV_ERR_FULL
-     *                 否则在 g_table[g_count] 新增一条，g_count++
-     *      新写入的 seq 先填 g_next_seq。
-     *   3. 选目标槽：
-     *        还没有有效槽 → SLOT_A_ADDR
-     *        当前最新是 A → 目标 B
-     *        当前最新是 B → 目标 A
-     *   4. rc = slot_commit(目标槽, g_next_seq);
-     *      若 rc != KV_OK：
-     *        内存表刚才已经改了，但 flash 上旧快照还在。
-     *        简单做法：再 slot_read_records(旧的最新有效槽) 把内存表滚回去；
-     *        若本来就没有有效槽，把 g_count 清 0。
-     *        然后把 rc 返回给调用方。
-     *   5. 提交成功：
-     *        把"当前最新有效槽"改成刚才的目标槽；
-     *        g_next_seq++;
-     *        return KV_OK;
-     *
-     * 先改内存再写 flash，是因为快照内容就是"改完之后的整张表"。
      */
-    return KV_ERR_IO;
+     //1. 参数校验
+     if(key == NULL || key[0] == '\0' || strlen(key) > KV_KEY_MAX) return KV_ERR_INVAL;
+     if(len > KV_VAL_MAX) return KV_ERR_INVAL;
+     if(len > 0 && val == NULL) return KV_ERR_INVAL;
+
+     //2.在 g_table 里找同名 key
+     size_t klen = strlen(key);
+     int found = -1;
+     for(uint32_t i = 0; i < g_count; i++){
+        if(g_table[i].key_len == klen && memcmp(g_table[i].key, key, klen) == 0){
+            found = (int)i;
+            break;
+        }
+     }
+
+     /* 3. 更新内存表：找到就覆盖，没找到就新增 */
+    if (found >= 0) {
+        if (len > 0) memcpy(g_table[found].val, val, len);
+        g_table[found].val_len = (uint32_t)len;
+        g_table[found].seq = g_next_seq;
+    } else {
+        if (g_count == KV_MAX_ENTRIES) return KV_ERR_FULL;
+        memcpy(g_table[g_count].key, key, klen);
+        g_table[g_count].key_len = (uint32_t)klen;
+        if (len > 0) memcpy(g_table[g_count].val, val, len);
+        g_table[g_count].val_len = (uint32_t)len;
+        g_table[g_count].seq = g_next_seq;
+        g_count++;
+    }
+    /* 4. 选目标槽：写到“不是当前最新有效槽”的那个 */
+    uint32_t target;
+    if (!g_have_live) target = SLOT_A_ADDR;
+    else if (g_live_addr == SLOT_A_ADDR) target = SLOT_B_ADDR;
+    else target = SLOT_A_ADDR;
+    /* 5. 把改完后的整张表提交到目标槽 */
+    int rc = slot_commit(target, g_next_seq);
+    if (rc != KV_OK) {
+        /* 内存表已经改了，但 flash 上旧快照还在，滚回去 */
+        if (g_have_live) slot_read_records(g_live_addr);
+        else g_count = 0;
+        return rc;
+    }
+    /* 6. 提交成功：这个目标槽成为最新有效槽 */
+    g_live_addr = target;
+    g_have_live = 1;
+    g_next_seq++;
+    return KV_OK;
 }
 
 int kv_read(const char *key, void *buf, size_t cap, size_t *out_len)
 {
-    (void)key;
-    (void)buf;
-    (void)cap;
-    (void)out_len;
     /* TODO 7: 在 g_table 里找 key；buf/cap 不够返回 KV_ERR_FULL，
      * 并把需要的长度写进 *out_len（out_len 允许为 NULL）。
-     *
-     * 读路径只查内存表，不访问 flash。kv_init 已经把最新快照装进 g_table。
-     *
-     * 建议步骤：
-     *   1. key == NULL 或 key 为空串 → KV_ERR_INVAL
-     *   2. klen = strlen(key)；klen > KV_KEY_MAX → KV_ERR_INVAL
-     *   3. 遍历 g_table[0 .. g_count)：
-     *        若 g_table[i].key_len == klen 且 memcmp(g_table[i].key, key, klen)==0
-     *        → 找到了，记下标 i，跳出循环
-     *      找不到 → KV_ERR_NOTFOUND
-     *   4. 若 out_len != NULL，先写 *out_len = g_table[i].val_len
-     *      （即使后面因为缓冲不够返回 FULL，调用方也能知道该准备多大）
-     *   5. 若 g_table[i].val_len > 0：
-     *        buf == NULL 或 cap < val_len → KV_ERR_FULL
-     *        否则 memcpy(buf, g_table[i].val, val_len)
-     *      val_len == 0 时不必拷贝，直接成功。
-     *   6. return KV_OK;
      */
-    return KV_ERR_IO;
+
+    //1.判断key合不合格
+    if(key == NULL ||key[0] == '\0')    return KV_ERR_INVAL;
+    uint32_t klen = (uint32_t)strlen(key);
+    if(klen > KV_KEY_MAX) return KV_ERR_INVAL;
+
+    //2.在 g_table 里找 key
+    int found = -1;
+    for(uint32_t i = 0; i < g_count; i++){
+        if(g_table[i].key_len == klen && memcmp(g_table[i].key, key, klen) == 0){
+            found = (int)i;
+            break;
+        }
+    }
+    if(found == -1) return KV_ERR_NOTFOUND;
+    
+    //3.若out_len != NULL，先写 *out_len = g_table[i].val_len,即使后面因为缓冲不够返回 FULL，调用方也能知道该准备多大
+    if(out_len != NULL) *out_len = g_table[found].val_len;
+
+    //5.
+    if(g_table[found].val_len > 0){
+        if(buf == NULL || cap < g_table[found].val_len) return KV_ERR_FULL;
+        memcpy(buf, g_table[found].val, g_table[found].val_len);
+    }
+    //6
+    return KV_OK;
 }
 
 int kv_erase(const char *key)
@@ -391,7 +455,46 @@ int kv_erase(const char *key)
      *
      * 删光最后一个 key 之后，rec_len 会变成 0，这是合法快照。
      */
-    return KV_ERR_IO;
+    //1.判断key
+    if(key == NULL || key[0] == '\0' || strlen(key) > KV_KEY_MAX) return KV_ERR_INVAL;
+
+    //2.在 g_table 里找 key
+    uint32_t klen = (uint32_t)strlen(key);
+    int found = -1;
+    for(uint32_t i = 0; i < g_count; i++){
+        if(g_table[i].key_len == klen && memcmp(g_table[i].key, key, klen) == 0){
+            found = (int)i;
+            break;
+        }
+    }
+    if(found == -1) return KV_OK;
+
+    //3.把后面的条目往前挪一格
+    for(uint32_t i = found; i + 1 < g_count; i++){
+        g_table[i] = g_table[i + 1];
+    }
+    g_count--;
+
+    //4.选目标槽
+    uint32_t target;
+    if (!g_have_live) target = SLOT_A_ADDR;
+    else if (g_live_addr == SLOT_A_ADDR) target = SLOT_B_ADDR;
+    else target = SLOT_A_ADDR;
+
+    //提交
+    int rc = slot_commit(target, g_next_seq);
+    if (rc != KV_OK) {
+        /* 内存表已经改了，但 flash 上旧快照还在，滚回去 */
+        if (g_have_live) slot_read_records(g_live_addr);
+        else g_count = 0;
+        return rc;
+    }
+
+    //6.
+    g_live_addr = target;
+    g_have_live = 1;
+    g_next_seq++;
+    return KV_OK;
 }
 
 void kv_close(void)

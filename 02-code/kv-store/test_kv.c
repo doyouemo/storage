@@ -70,9 +70,9 @@ int main(int argc, char **argv)
     CHECK(kv_write("badval", big, KV_VAL_MAX + 1) == KV_ERR_INVAL,
           "value too long -> INVAL");
     {
-        char longkey[KV_KEY_MAX + 1];
-        memset(longkey, 'a', KV_KEY_MAX);
-        longkey[KV_KEY_MAX] = '\0';
+        char longkey[KV_KEY_MAX + 2];
+        memset(longkey, 'a', KV_KEY_MAX + 1);
+        longkey[KV_KEY_MAX + 1] = '\0';
         CHECK(kv_write(longkey, "x", 1) == KV_ERR_INVAL, "key too long -> INVAL");
         CHECK(kv_write("", "x", 1) == KV_ERR_INVAL, "empty key -> INVAL");
     }
