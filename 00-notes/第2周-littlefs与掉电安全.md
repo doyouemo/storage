@@ -68,8 +68,3 @@
 三者配合：COW 留旧副本，CRC 和 revision 选出完整的最新提交，commit 负责一次切换引用；rename 只是使用这个原子切换的一个操作。littlefs 不是纯 COW：文件数据是 COW，元数据是“双块日志式 metadata pair”。
 
 测试边界：`kill -9` FUSE 更接近进程崩溃，不等价于硬件瞬间掉电；真实掉电还需在块设备/缓存层验证未刷盘写。
-
-## 验收自检
-
-- [x] 能解释 littlefs 为什么掉电后不需要 fsck
-- [x] 能说清 COW、原子 rename、CRC 各自防的是什么
