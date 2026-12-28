@@ -71,5 +71,5 @@
 
 ## 验收自检
 
-- [ ] 能解释 littlefs 为什么掉电后不需要 fsck
-- [ ] 能说清 COW、原子 rename、CRC 各自防的是什么
+- [x] 能解释 littlefs 为什么掉电后不需要 fsck
+- [x] 能说清 COW、原子 rename、CRC 各自防的是什么
