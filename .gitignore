@@ -7,6 +7,8 @@
 02-code/**/lfs
 02-code/**/lfs-mnt/
 02-code/kv-store/test_kv
+02-code/kv-store/crash_test
+02-code/kv-store/wear_test
 
 
 # 第三方源码（本地克隆，不入库）
