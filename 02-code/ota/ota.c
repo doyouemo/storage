@@ -217,31 +217,31 @@ static int image_write(int slot, const void *payload, size_t len, uint32_t versi
 {
     /* 一个槽 16 KB = 4 个 4 KB 扇区。flash_erase_sector 一次只擦 1 个扇区，
      * 所以要循环擦 4 次：addr, addr+4096, addr+8192, addr+12288。
-     *
-     * 建议：
-     * 1. 若 len > IMG_MAX_PAYLOAD → OTA_ERR_INVAL 或按调用方约定失败。
-     *    payload == NULL 且 len > 0 → 失败。
-     * 2. addr = slot_addr(slot);
-     * 3. for (i = 0; i < OTA_SLOT_SIZE / OTA_SECTOR_SIZE; i++)
-     *      flash_erase_sector(addr + i * OTA_SECTOR_SIZE);
-     *    任一失败 → OTA_ERR_IO。
-     * 4. 拼 16 字节头：
-     *      magic "OTA1"
-     *      version
-     *      payload_len = len
-     *      payload_crc = crc32_calc(payload, len)
-     * 5. flash_program(addr, 头, 16);
-     * 6. 若 len > 0：flash_program(addr + 16, payload, len);
-     * 7. 读回校验：image_check(slot, NULL)。
-     *    失败说明写进去的内容不对，返回它的错误码（通常是 OTA_ERR_BADIMAGE）。
-     * 8. 成功返回 OTA_OK。
-     * 本函数只写槽，不要改 env。env 由 install/upgrade 在镜像成功后再改。
      */
-    (void)slot;
-    (void)payload;
-    (void)len;
-    (void)version;
-    return OTA_ERR_IO;
+    if(slot != OTA_SLOT_A && slot != OTA_SLOT_B) return OTA_ERR_INVAL;
+    if(len > IMG_MAX_PAYLOAD) return OTA_ERR_INVAL;
+    if(payload == NULL && len > 0) return OTA_ERR_INVAL;
+    
+    uint32_t addr = slot_addr(slot);
+    for(uint32_t i = 0; i < OTA_SLOT_SIZE / OTA_SECTOR_SIZE; i++){
+        if(flash_erase_sector(addr + i * OTA_SECTOR_SIZE) != 0) return  OTA_ERR_IO;
+    }
+    // 拼16字节头
+    uint8_t hdr[IMG_HDR_SIZE];
+    memcpy(hdr + 0, IMG_MAGIC, 4);
+    wr_u32(hdr + 4, version);
+    wr_u32(hdr + 8, (uint32_t)len);
+    wr_u32(hdr + 12, crc32_calc(payload, len));
+
+    if(flash_program(addr, hdr, 16) != 0) return OTA_ERR_IO;
+
+    if(len > 0){
+        if(flash_program(addr + 16, payload, len) != 0) return OTA_ERR_IO;
+    }
+
+    /* image_check 成功返回 OTA_OK(0)，失败返回负数。成功时不能当成坏镜像。 */
+    if(image_check(slot, NULL) != OTA_OK) return OTA_ERR_BADIMAGE;
+    return OTA_OK;
 }
 
 /* TODO 7: boot 分区 = magic "BOOT" | version(4) | len(4) | crc32(4) | 64 字节固定 blob。
@@ -249,29 +249,43 @@ static int image_write(int slot, const void *payload, size_t len, uint32_t versi
  * boot_region_check 校验它；boot_region_write 擦 boot 扇区并写入它。 */
 static int boot_region_check(void)
 {
-    /* 建议：
-     * 1. 读 16 字节头 + 64 字节 blob。
-     * 2. magic 必须是 "BOOT"。
-     * 3. version 可用固定值，例如 1；len 必须等于 BOOT_BLOB_LEN（64）。
-     * 4. 按同样规则生成一份期望 blob，和盘上读出的 64 字节 memcmp。
-     * 5. crc32_calc(blob, 64) 必须等于头里的 crc。
-     * 6. 全过返回 OTA_OK，否则 OTA_ERR_BADIMAGE。
-     */
-    return OTA_ERR_BADIMAGE;
+    uint8_t hdr[BOOT_HDR_SIZE];
+    uint8_t disk_blob[BOOT_BLOB_LEN];
+    uint8_t expect_blob[BOOT_BLOB_LEN];
+
+    if(flash_read(OTA_BOOT_ADDR, hdr, BOOT_HDR_SIZE) != 0) return OTA_ERR_BADIMAGE;
+    if(memcmp(hdr, BOOT_MAGIC, 4) != 0) return OTA_ERR_BADIMAGE;
+    //版本号不一定是1， 跳过
+    if(rd_u32(hdr + 8) != BOOT_BLOB_LEN) return OTA_ERR_BADIMAGE;
+
+    if(flash_read(OTA_BOOT_ADDR + BOOT_HDR_SIZE, disk_blob, BOOT_BLOB_LEN) != 0) {
+        return OTA_ERR_BADIMAGE;
+    }
+
+    for(uint8_t i = 0; i < BOOT_BLOB_LEN; i++){
+        expect_blob[i] = 0xA5 ^ (i * 13);
+    }
+    if(memcmp(disk_blob, expect_blob, BOOT_BLOB_LEN) != 0) return OTA_ERR_BADIMAGE;
+    if(crc32_calc(disk_blob, BOOT_BLOB_LEN) != rd_u32(hdr + 12)) return OTA_ERR_BADIMAGE;
+    return OTA_OK;
 }
 
 static int boot_region_write(void)
 {
-    /* 建议：
-     * 1. 生成同样的 64 字节 blob，crc = crc32_calc(blob, 64)。
-     * 2. 拼 16 字节头：magic "BOOT"、version=1、len=64、crc。
-     * 3. flash_erase_sector(OTA_BOOT_ADDR);
-     * 4. flash_program(OTA_BOOT_ADDR, 头, 16);
-     * 5. flash_program(OTA_BOOT_ADDR + 16, blob, 64);
-     * 6. 失败返回 OTA_ERR_IO，成功返回 OTA_OK。
-     * check 和 write 必须用同一套 blob 规则，否则 init 写完后 check 会对不上。
-     */
-    return OTA_ERR_IO;
+    uint8_t expect_blob[BOOT_BLOB_LEN];
+    uint8_t hdr[BOOT_HDR_SIZE];
+    for(uint8_t i = 0; i < BOOT_BLOB_LEN; i++){
+        expect_blob[i] = 0xA5 ^ (i * 13);
+    }
+    memcpy(hdr, BOOT_MAGIC, 4);
+    wr_u32(hdr + 4, 1);
+    wr_u32(hdr + 8, BOOT_BLOB_LEN);
+    wr_u32(hdr + 12, crc32_calc(expect_blob, BOOT_BLOB_LEN));
+    if(flash_erase_sector(OTA_BOOT_ADDR) != 0) return OTA_ERR_IO;
+    if(flash_program(OTA_BOOT_ADDR, hdr, 16) != 0) return OTA_ERR_IO;
+    if(flash_program(OTA_BOOT_ADDR + 16, expect_blob, BOOT_BLOB_LEN) != 0) return OTA_ERR_IO;
+    if(boot_region_check() != OTA_OK) return OTA_ERR_BADIMAGE;
+    return OTA_OK;
 }
 
 /* ===== 对外 API ===== */
@@ -280,14 +294,14 @@ int ota_init(const char *image_path)
 {
     if (image_path == NULL) return OTA_ERR_INVAL;
     if (flash_init(image_path) != 0) return OTA_ERR_IO;
-    /* TODO 8: boot 分区无效则 boot_region_write()；然后 env_load()。 */
-    /* 建议：
-     * 1. 若 boot_region_check() != OTA_OK：
-     *      全新镜像或 boot 坏了，调用 boot_region_write()。
-     *      写失败 → OTA_ERR_IO。
-     * 2. env_load();   把 env 读进 g_env。没有有效 env 时它会填默认值。
-     * 3. return OTA_OK;
-     */
+
+    /* boot 无效则重写；写完后仍要继续 env_load，不能提前 return */
+    if (boot_region_check() != OTA_OK) {
+        int rc = boot_region_write();
+        if (rc != OTA_OK) return rc;
+    }
+
+    env_load();
     return OTA_OK;
 }
 
@@ -295,24 +309,24 @@ int ota_install(int slot, const void *payload, size_t len, uint32_t version)
 {
     /* TODO 9: 校验参数（slot 合法、payload/len 合法）→ image_write(slot,...) →
      * g_env.active = slot; g_env.trial = OTA_TRIAL_NONE; g_env.boot_count = 0; env_save()。
-     * 成功返回 OTA_OK。 */
-    /* 建议：
-     * 1. slot 不是 A/B → OTA_ERR_INVAL
-     * 2. payload == NULL 或 len == 0 或 len > IMG_MAX_PAYLOAD → OTA_ERR_INVAL
-     * 3. rc = image_write(slot, payload, len, version);
-     *    失败就把 rc 返回，此时不要改 env。
-     * 4. 镜像成功后再改内存里的 g_env：
-     *      g_env.active = (uint8_t)slot;
-     *      g_env.trial = OTA_TRIAL_NONE;
-     *      g_env.boot_count = 0;
-     *      g_env.max_boot = OTA_MAX_BOOT;
-     * 5. return env_save();
+     * env_save 失败则 env_load() 把内存拉回 flash 上的旧 env。
+     * 成功返回 OTA_OK。
      */
-    (void)slot;
-    (void)payload;
-    (void)len;
-    (void)version;
-    return OTA_ERR_IO;
+    if(slot != OTA_SLOT_A && slot != OTA_SLOT_B) return OTA_ERR_INVAL;
+    if(payload == NULL && len > 0) return OTA_ERR_INVAL;
+    if(len > IMG_MAX_PAYLOAD) return OTA_ERR_INVAL;
+    int rc = image_write(slot, payload, len, version);
+    if(rc != OTA_OK) return rc;
+    g_env.active = (uint8_t)slot;
+    g_env.trial = OTA_TRIAL_NONE;
+    g_env.boot_count = 0;
+    g_env.max_boot = OTA_MAX_BOOT;
+    rc = env_save();
+    if(rc != OTA_OK){
+        env_load();
+        return rc;
+    }
+    return OTA_OK;
 }
 
 int ota_upgrade(const void *payload, size_t len, uint32_t version)
@@ -320,26 +334,21 @@ int ota_upgrade(const void *payload, size_t len, uint32_t version)
     /* TODO 10: 校验；g_env.trial != OTA_TRIAL_NONE → OTA_ERR_STATE；
      * target = (active == A) ? B : A；
      * image_write(target,...) 成功后再 g_env.trial = target; g_env.boot_count = 0; env_save()。
-     * 镜像失败时 env 必须保持原样。 */
-    /* 建议：
-     * 1. payload == NULL 或 len == 0 或 len > IMG_MAX_PAYLOAD → OTA_ERR_INVAL
-     * 2. 若 g_env.trial != OTA_TRIAL_NONE → OTA_ERR_STATE
-     *    试运行还没 confirm，不允许再升一次。
-     * 3. target = (g_env.active == OTA_SLOT_A) ? OTA_SLOT_B : OTA_SLOT_A;
-     *    永远写当前 active 的另一槽，active 槽升级期间不许擦。
-     * 4. rc = image_write(target, payload, len, version);
-     *    失败直接 return rc，g_env 和 flash 上的 env 都不要动。
-     * 5. 镜像成功后：
-     *      g_env.trial = (uint8_t)target;
-     *      g_env.boot_count = 0;
-     *      active 保持不变
-     *    然后 return env_save();
-     *    这一步才是“下次启动去试新槽”的开关。
-     */
-    (void)payload;
-    (void)len;
-    (void)version;
-    return OTA_ERR_IO;
+     * 镜像失败时 env 必须保持原样。env_save 失败则 env_load() 把内存拉回 flash 上的旧 env。 */
+    if(payload == NULL || len == 0 || len > IMG_MAX_PAYLOAD) return OTA_ERR_INVAL;
+    if(g_env.trial != OTA_TRIAL_NONE) return OTA_ERR_STATE;
+    uint8_t target = (g_env.active == OTA_SLOT_A) ? OTA_SLOT_B : OTA_SLOT_A;
+    int rc = image_write(target, payload, len, version);
+    if(rc != OTA_OK) return rc;
+
+    g_env.trial = (uint8_t)target;
+    g_env.boot_count = 0;
+    rc = env_save();
+    if(rc != OTA_OK){
+        env_load();
+        return rc;
+    }
+    return OTA_OK;
 }
 
 int ota_boot(int *slot_out)
@@ -351,51 +360,65 @@ int ota_boot(int *slot_out)
      *   - 无 trial：启 active。
      *   - 启动前 image_check(选的槽)，失败返回 OTA_ERR_BADIMAGE。
      *   - *slot_out = 选的槽，返回 OTA_OK。
-     * 注意 count 比较在自增之前（上限 = max_boot 次试运行）。 */
-    /* 建议：
-     * 1. slot_out == NULL → OTA_ERR_INVAL
-     * 2. 先 env_load();  保证看到 flash 上最新的 env。
-     * 3. 若 g_env.trial != OTA_TRIAL_NONE：
-     *      a. image_check(g_env.trial, NULL) 失败：
-     *           g_env.trial = OTA_TRIAL_NONE;
-     *           g_env.boot_count = 0;
-     *           env_save();          失败 → OTA_ERR_IO
-     *           chosen = g_env.active;
-     *      b. 否则若 g_env.boot_count >= g_env.max_boot：
-     *           同样清 trial、boot_count=0、env_save()，chosen = active。
-     *           这就是回滚。比较必须在 ++ 之前。
-     *           测试会先成功试运行 OTA_MAX_BOOT 次，第 4 次才回滚。
-     *      c. 否则：
-     *           g_env.boot_count++;
-     *           env_save();
-     *           chosen = g_env.trial;
-     * 4. 若没有 trial：chosen = g_env.active;
-     * 5. image_check(chosen, NULL) 失败 → OTA_ERR_BADIMAGE
-     * 6. *slot_out = chosen; return OTA_OK;
-     */
-    (void)slot_out;
-    return OTA_ERR_IO;
+     * 注意 count 比较在自增之前（上限 = max_boot 次试运行）。
+     * 写 env 失败则 env_load() 把内存拉回 flash 上的旧 env。 */
+    if(slot_out == NULL) return OTA_ERR_INVAL;
+    env_load();
+    int chosen;
+    if(g_env.trial != OTA_TRIAL_NONE){
+        if(image_check(g_env.trial, NULL) != OTA_OK){
+            g_env.trial = OTA_TRIAL_NONE;
+            g_env.boot_count = 0;
+            int rc = env_save();
+            if(rc != OTA_OK){
+                env_load();
+                return rc;
+            }
+            chosen = g_env.active;
+        }else if(g_env.boot_count >= g_env.max_boot){
+            g_env.trial = OTA_TRIAL_NONE;
+            g_env.boot_count = 0;
+            int rc = env_save();
+            if(rc != OTA_OK){
+                env_load();
+                return rc;
+            }
+            chosen = g_env.active;
+        }else{
+            g_env.boot_count++;
+            int rc = env_save();
+            if(rc != OTA_OK){
+                env_load();
+                return rc;
+            }
+            chosen = g_env.trial;
+        }
+    }else{
+        chosen = g_env.active;
+    }
+    if(image_check(chosen, NULL) != OTA_OK) return OTA_ERR_BADIMAGE;
+    *slot_out = chosen;
+    return OTA_OK;
 }
 
 int ota_confirm(int running_slot)
 {
     /* TODO 12: running_slot == trial → 转正（active=running_slot、trial=无、boot_count=0、env_save）；
      * running_slot == active → OTA_OK（幂等）；其余 → OTA_ERR_STATE。 */
-    /* 建议：
-     * 1. running_slot 不是 A/B → OTA_ERR_INVAL
-     * 2. 若 g_env.trial != OTA_TRIAL_NONE 且 running_slot == g_env.trial：
-     *      g_env.active = (uint8_t)running_slot;
-     *      g_env.trial = OTA_TRIAL_NONE;
-     *      g_env.boot_count = 0;
-     *      return env_save();
-     * 3. 若 running_slot == g_env.active：
-     *      已经是确认态，直接 return OTA_OK，不必再写 flash。
-     * 4. 其他情况 → OTA_ERR_STATE
-     *    例如正在试 B，却拿 A 来 confirm，且 A 也不是“已经 active 且无 trial”的幂等路径时，
-     *    按上面 2、3 的顺序判断即可。
-     */
-    (void)running_slot;
-    return OTA_ERR_IO;
+    if(running_slot != OTA_SLOT_A && running_slot != OTA_SLOT_B) return OTA_ERR_INVAL;
+    if(g_env.trial != OTA_TRIAL_NONE && running_slot == g_env.trial){
+        g_env.active = (uint8_t)running_slot;
+        g_env.trial = OTA_TRIAL_NONE;
+        g_env.boot_count = 0;
+        int rc = env_save();
+        if(rc != OTA_OK){
+            env_load();
+            return rc;
+        }
+        return OTA_OK;
+    }else if(running_slot == g_env.active){
+        return OTA_OK;
+    }else return OTA_ERR_STATE;
 }
 
 int ota_data_write(const void *data, size_t len)
@@ -413,9 +436,27 @@ int ota_data_write(const void *data, size_t len)
      * 7. 成功 OTA_OK。
      * 升级流程不许碰 data 分区，这个函数是单独给用户数据用的。
      */
-    (void)data;
-    (void)len;
-    return OTA_ERR_IO;
+    uint8_t hdr[DATA_HDR_SIZE];
+    uint8_t disk_hdr[DATA_HDR_SIZE];
+    uint8_t disk_payload[DATA_MAX_LEN];
+    if(len > DATA_MAX_LEN) return OTA_ERR_INVAL;
+    if(data == NULL && len > 0) return OTA_ERR_INVAL;
+    memcpy(hdr, DATA_MAGIC, 4);
+    wr_u32(hdr + 4, (uint32_t)len);
+    wr_u32(hdr + 8, crc32_calc(data, len));
+    if(flash_erase_sector(OTA_DATA_ADDR) != 0) return OTA_ERR_IO;
+    if(flash_program(OTA_DATA_ADDR, hdr, 12) != 0) return OTA_ERR_IO;
+    if(len > 0) if(flash_program(OTA_DATA_ADDR + 12, data, len) != 0) return OTA_ERR_IO;
+
+    if(flash_read(OTA_DATA_ADDR, disk_hdr, DATA_HDR_SIZE) != 0) return OTA_ERR_IO;
+    if(memcmp(disk_hdr, DATA_MAGIC, 4) != 0) return OTA_ERR_IO;
+    if(rd_u32(disk_hdr + 4) != (uint32_t)len) return OTA_ERR_IO;
+
+    if(len > 0){
+        if(flash_read(OTA_DATA_ADDR + DATA_HDR_SIZE, disk_payload, len) != 0) return OTA_ERR_IO;
+    }
+    if(crc32_calc(disk_payload, len) != rd_u32(disk_hdr + 8)) return OTA_ERR_IO;
+    return OTA_OK;
 }
 
 int ota_data_read(void *buf, size_t cap, size_t *out_len)
@@ -432,10 +473,20 @@ int ota_data_read(void *buf, size_t cap, size_t *out_len)
      *      否则 memcpy(buf, payload, len)
      * 6. return OTA_OK;
      */
-    (void)buf;
-    (void)cap;
-    (void)out_len;
-    return OTA_ERR_IO;
+    uint8_t disk_hdr[DATA_HDR_SIZE];
+    uint8_t disk_payload[DATA_MAX_LEN];
+    if(flash_read(OTA_DATA_ADDR, disk_hdr, DATA_HDR_SIZE) != 0) return OTA_ERR_IO;
+    if(memcmp(disk_hdr, DATA_MAGIC, 4) != 0) return OTA_ERR_NOTFOUND;
+    uint32_t len = rd_u32(disk_hdr + 4);
+    if(len > DATA_MAX_LEN) return OTA_ERR_NOTFOUND;
+    if(flash_read(OTA_DATA_ADDR + DATA_HDR_SIZE, disk_payload, len) != 0) return OTA_ERR_IO;
+    if(crc32_calc(disk_payload, len) != rd_u32(disk_hdr + 8)) return OTA_ERR_NOTFOUND;
+    if(out_len != NULL) *out_len = len;
+    if(len > 0){
+        if(buf == NULL || cap < len) return OTA_ERR_FULL;
+        memcpy(buf, disk_payload, len);
+    }
+    return OTA_OK;
 }
 
 int ota_slot_check(int slot, uint32_t *version_out)
