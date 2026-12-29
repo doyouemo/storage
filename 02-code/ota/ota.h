@@ -37,8 +37,9 @@
 #define OTA_ERR_NOTFOUND -6
 
 /*
- * ota_init: 打开镜像、确保 boot 分区有效、读入 env（无有效 env 时用默认值）。
- *           返回 OTA_OK / OTA_ERR_IO / OTA_ERR_INVAL。
+ * ota_init: 打开镜像、校验 boot 分区、读入 env（无有效 env 时用默认值）。
+ *           boot 为空白擦除态时写出厂内容；boot 已损坏则返回 OTA_ERR_BADIMAGE。
+ *           返回 OTA_OK / OTA_ERR_IO / OTA_ERR_INVAL / OTA_ERR_BADIMAGE。
  */
 int ota_init(const char *image_path);
 void ota_close(void);

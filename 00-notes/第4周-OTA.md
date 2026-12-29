@@ -6,7 +6,7 @@
 
 ## 状态机
 
-（待画：A 运行 → 升级中（写 B）→ 试运行 B → 确认 → B 运行；B 校验失败或试运行超限 → 回滚 A）
+见文末「验收自答」。
 
 ## 功能测试（test_ota）
 
@@ -16,7 +16,7 @@ make
 ./test_ota
 ```
 
-结果（待填）：
+结果（2026-12-29）：`ALL PASS（0 failures，30 项检查）` —— 装 A → 升级 B → 试运行 B → 确认 → 启动 B；B 镜像损坏回 A；不确认 3 次后回滚 A；data 分区保留；参数校验都通过。
 
 ## 断电测试（ota_crash_test）
 
@@ -24,7 +24,16 @@ make
 ./ota_crash_test 1000
 ```
 
-结果（待填）：iterations / boots_total / failures
+结果（2026-12-29）：
+
+| 指标 | 值 |
+|---|---|
+| iterations | 1000 |
+| boots_total | 1699 |
+| failures | 0 |
+| 结果 | ALL PASS |
+
+1000 轮全部通过，每轮 data 分区内容都校验过、保持不变。`boots_total = 1699` 的构成：767 轮在升级中被打断后直接启动 A（每轮 1 次 boot），233 轮 env 里已经写入了有效的 `trial=B`，于是试运行 B 3 次后按 `max_boot=3` 回滚到 A（每轮 4 次 boot）；767×1 + 233×4 = 1699。
 
 原始日志：`03-tests/week4-ota-crash.log`（不入库）
 

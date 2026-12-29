@@ -200,11 +200,28 @@ static int image_check(int slot, uint32_t *version_out)
     //5.payload_len
     uint32_t payload_len = rd_u32(hdr + 8);
     if(payload_len > IMG_MAX_PAYLOAD) return OTA_ERR_BADIMAGE;
-    //6.读payload。头和 payload 必须用两个缓冲，否则后面会把 hdr 冲掉
-    uint8_t payload[IMG_MAX_PAYLOAD];
-    if(flash_read(addr + 16, payload, payload_len) != 0) return OTA_ERR_BADIMAGE;
-    //7.算CRC，和头里保存的 payload_crc 比
-    uint32_t crc = crc32_calc(payload, payload_len);
+    //6.按块读 payload 并逐步算 CRC，避免在栈上开整段 16 KB 缓冲
+    uint8_t chunk[OTA_PAGE_SIZE];
+    uint32_t crc = 0xFFFFFFFF;
+    uint32_t off = 0;
+    while(off < payload_len){
+        uint32_t n = payload_len - off;
+        if(n > OTA_PAGE_SIZE) n = OTA_PAGE_SIZE;
+        if(flash_read(addr + 16 + off, chunk, n) != 0) return OTA_ERR_BADIMAGE;
+        for(uint32_t i = 0; i < n; i++){
+            crc = crc ^ chunk[i];
+            for(int b = 0; b < 8; b++){
+                if(crc & 0x0000001){
+                    crc = (crc >> 1) ^ 0xEDB88320;
+                }else{
+                    crc = crc >> 1;
+                }
+            }
+        }
+        off += n;
+    }
+    crc ^= 0xFFFFFFFF;
+    //7.CRC 和头里保存的 payload_crc 比
     if(crc != rd_u32(hdr + 12)) return OTA_ERR_BADIMAGE;
     //8.版本从头部取
     if(version_out != NULL) *version_out = rd_u32(hdr + 4);
@@ -295,8 +312,17 @@ int ota_init(const char *image_path)
     if (image_path == NULL) return OTA_ERR_INVAL;
     if (flash_init(image_path) != 0) return OTA_ERR_IO;
 
-    /* boot 无效则重写；写完后仍要继续 env_load，不能提前 return */
+    /* 空白芯片允许出厂写入 boot；boot 已有内容但校验失败则报错，不悄悄修好 */
     if (boot_region_check() != OTA_OK) {
+        uint8_t chunk[OTA_PAGE_SIZE];
+        int blank = 1;
+        for(uint32_t off = 0; off < OTA_BOOT_SIZE; off += OTA_PAGE_SIZE){
+            if(flash_read(OTA_BOOT_ADDR + off, chunk, OTA_PAGE_SIZE) != 0) return OTA_ERR_IO;
+            for(uint32_t i = 0; i < OTA_PAGE_SIZE; i++){
+                if(chunk[i] != 0xFF) blank = 0;
+            }
+        }
+        if(!blank) return OTA_ERR_BADIMAGE;
         int rc = boot_region_write();
         if (rc != OTA_OK) return rc;
     }
